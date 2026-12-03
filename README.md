@@ -12,12 +12,19 @@ not at all. The Soviet commanders facing you work the same way.
 Born from frustration with micromanagement wargames: a real theater commander
 never moved a battalion. He wrote directives and read dispatches. So do you.
 
-![The situation map, July 1941](docs/screenshot.png)
+![The situation map with last week's movement and assault arrows, July 1941](docs/screenshot.png)
 
 ## What's in it
 
 - **Command by directive.** You never move a unit. You write intent for each
   commander; he interprets it in character — and may exceed, soften, or ignore it.
+  Every dispatch card carries an `ORDERS — …` footer showing what his corps
+  actually executed, and the map draws last week's movement and assault arrows
+  (toggleable from the legend).
+- **Mechanically distinct postures.** `attack` mounts a deliberate assault at
+  full power; `advance` moves in column and fights at reduced strength if it hits
+  unexpected resistance; `defend` digs in; `reserve` rests to recover strength
+  and organization, at the risk of defending soft if attacked.
 - **Historical commanders, both sides**, as LLM agents with distinct
   temperaments (aggression, caution, initiative, logistics, ego) and an evolving
   service record that feeds back into how they fight.
@@ -25,7 +32,9 @@ never moved a battalion. He wrote directives and read dispatches. So do you.
   quoted in his next briefing, so it actually steers his orders.
 - **Unprompted communiqués.** A notable week may prompt a commander to reach out
   first — a warning, boast, or plea — as a pop-up you can answer.
-- **Chief-of-staff report** opening each week's inbox with a dry assessment.
+- **Chief-of-staff report & live turn check-ins.** Genmaj. von Greiffenberg
+  opens each week's inbox with a dry assessment, and the turn overlay ticks off
+  each HQ as its orders arrive.
 - **Signals intelligence.** Now and then your Horchdienst decrypts an enemy
   commander's orders from last week — exact, not estimated. It arrives on your
   desk and nowhere else: your commanders know nothing about it until you signal
@@ -33,14 +42,17 @@ never moved a battalion. He wrote directives and read dispatches. So do you.
 - **Personnel command.** Hire, relieve, and replace commanders at a cost in
   standing with OKH.
 - **OKH objectives & a survival clock.** Timed demands (take Minsk by week 4,
-  Smolensk by week 8…) bank or drain your standing, and *diversion dilemmas* —
-  the historical pull south to Kiev — force you to choose between OKH and your
+  Smolensk by week 8…) bank or drain your standing, remain visible with a
+  `HOLD THROUGH WK N` badge until their deadline passes, and *diversion dilemmas*
+  — the historical pull south to Kiev — force you to choose between OKH and your
   drive on Moscow. Let your standing hit zero and you are relieved of command.
 - **Operational map + FORCES order of battle**, with fog of war on the enemy.
 - **Railhead supply.** Captured rail must be converted before it carries supply;
   outrun your railhead and the spearhead starves. Drawn live on the map.
 - **Weather and reinforcements** on the 1941 calendar — mud, snow, and Siberians.
-- **Any OpenAI-compatible backend**, with optional per-commander models.
+- **Any OpenAI-compatible backend**, with optional per-commander models and
+  automatic schema fallback (`dynamic json_schema` → `static json_schema` →
+  `json_object`).
 
 ## Requirements
 
@@ -72,10 +84,14 @@ REPORTS covers the week's fighting.
 
 A full turn means every commander on both sides — nine of them — plus your
 chief of staff each think in character. On a single 16 GB GPU running a 35B
-model that is roughly 6–8 minutes per turn; the game queues requests to match
-your server's parallelism so every commander reliably reports rather than some
-silently timing out. To go faster, put quiet sectors and the staff report on a
-smaller model (see *Per-role models*) or point the game at a beefier backend.
+model that is roughly 6–8 minutes per turn; on a fast hosted API like DeepSeek
+(`max_concurrency = 9`) a full turn resolves in ~45 seconds. The game queues
+requests to match your server's parallelism so every commander reliably reports
+rather than some silently timing out. To go faster locally, put quiet sectors
+and the staff report on a smaller model (see *Per-role models*) or point the
+game at a hosted backend.
+
+![Commander dossiers, morale, directives, and SIGNAL channel](docs/screenshot-commanders.png)
 
 Each week your chief of staff (Genmaj. von Greiffenberg) opens the inbox with
 a dry assessment of what actually happened. Use the ⚡ SIGNAL button on a
@@ -160,10 +176,16 @@ guderian = "glm-4.7-flash"              # spend the tokens where the drama is
 | Ollama | `http://localhost:11434/v1` | not needed |
 | llama.cpp server | `http://localhost:8080/v1` | not needed |
 | vLLM | `http://localhost:8000/v1` (mind the port clash with the game server) | usually not needed |
+| DeepSeek | `https://api.deepseek.com/v1` | required (try `max_concurrency = 9`) |
 | OpenRouter | `https://openrouter.ai/api/v1` | required |
 
 The `model` value must be the name *that server* knows: `lms ps` for LM Studio,
-`ollama list` for Ollama, the provider's model id for hosted APIs.
+`ollama list` for Ollama, the provider's model id for hosted APIs. When pointing
+at a hosted API, raise `max_concurrency = 9` so all nine commanders run in
+parallel, and remove any local-only `[llm.params]` (such as
+`reasoning_effort = "none"`). If a backend rejects the per-turn `json_schema`
+grammar, the client automatically degrades through static `ORDER_SCHEMA` to
+`json_object` and remembers the working mode for that model.
 
 ### Per-role models
 
@@ -207,6 +229,7 @@ report:
 | `qwen3.5-4b`, reasoning off | ~32 s | 81% |
 | `qwen/qwen3.5-9b`, reasoning off | **~30 s** | **97%** |
 | `kimi-k2.6` (hosted), thinking off | ~45 s | 97% |
+| `deepseek-flash` (hosted, `max_concurrency = 9`) | ~45 s | 93–100% |
 
 A 9B local model is the sweet spot: faster than the hosted call, free, and level
 with it on order validity. Note that a *bigger* local model was also *faster*
@@ -246,7 +269,7 @@ it reads the file when it builds the client.
 
 | Script | Purpose |
 | --- | --- |
-| `play_campaign.py --turns 3` | run the full symmetric LLM campaign in the terminal |
+| `play_campaign.py --turns 3` | run the full symmetric LLM campaign in the terminal (writes to `logs/run-<timestamp>/`; supports `--no-save` / `--save <path>`) |
 | `eval_guderian.py --turns 10 --swap-personality` | the Phase-2 evaluation: one LLM commander, with a personality-swap control |
 | `trace_campaign.py` | fast scripted campaign trace (no LLM) |
 | `replay_campaign.py` | replay a recorded run's real orders against the current rules — the honest way to ask "what would this change have done to a game I actually played?" |
