@@ -15,6 +15,7 @@ function esc(s) {
 
 let snap = null;
 let highlightedCorps = new Set();
+let showArrows = true;
 const prevMorale = {}; // commander id -> last-rendered dynamic, so bars can tween
 let directiveTimers = {};
 
@@ -96,6 +97,26 @@ function renderMap() {
   const regionById = {};
   snap.regions.forEach((r) => (regionById[r.id] = r));
 
+  const defs = el("defs", {}, svg);
+  for (const [id, color] of [
+    ["arrow-advance", "#2a4d69"],
+    ["arrow-attack", "#1d3850"],
+    ["arrow-repulsed", "#8a4a3a"],
+    ["arrow-enemy_attack", "#a32626"],
+  ]) {
+    const marker = el("marker", {
+      id,
+      viewBox: "0 0 10 10",
+      refX: "7",
+      refY: "5",
+      markerWidth: "9",
+      markerHeight: "9",
+      orient: "auto",
+      markerUnits: "userSpaceOnUse",
+    }, defs);
+    el("path", { d: "M 0 1.5 L 8.5 5 L 0 8.5 z", fill: color }, marker);
+  }
+
   const railhead = new Set(snap.railhead || []);
   const supplyLegs = snap.supply_legs || {};
   const gEdges = el("g", {}, svg);
@@ -120,6 +141,30 @@ function renderMap() {
         const px = a.x + dx * t, py = a.y + dy * t;
         el("line", { x1: px - nx * 2.6, y1: py - ny * 2.6, x2: px + nx * 2.6, y2: py + ny * 2.6 }, gT);
       }
+    }
+  }
+
+  if (showArrows && snap.last_arrows && snap.last_arrows.length) {
+    const gArrows = el("g", { class: "map-arrows" }, svg);
+    for (const a of snap.last_arrows) {
+      const src = regionById[a.from], dst = regionById[a.to];
+      if (!src || !dst) continue;
+      const dx = dst.x - src.x, dy = dst.y - src.y, len = Math.hypot(dx, dy);
+      if (len < 28) continue;
+      const ux = dx / len, uy = dy / len;
+      const nx = -uy, ny = ux;
+      const sx = src.x + ux * 12, sy = src.y + uy * 12;
+      const ex = dst.x - ux * 16, ey = dst.y - uy * 16;
+      const cx = (sx + ex) / 2 + nx * 14, cy = (sy + ey) / 2 + ny * 14;
+      const repulsed = a.outcome === "defender_held";
+      const markerId = repulsed ? "arrow-repulsed" : `arrow-${a.kind}`;
+      const cls = `map-arrow ${a.kind}` + (repulsed ? " repulsed" : "");
+      el("path", {
+        d: `M ${sx.toFixed(1)} ${sy.toFixed(1)} Q ${cx.toFixed(1)} ${cy.toFixed(1)} ${ex.toFixed(1)} ${ey.toFixed(1)}`,
+        class: cls,
+        "stroke-width": Math.min(4.2, 2 + (Number(a.count) - 1) * 0.7).toFixed(1),
+        "marker-end": `url(#${markerId})`,
+      }, gArrows);
     }
   }
 
@@ -248,6 +293,10 @@ function renderDispatches() {
   }
   const byName = {};
   snap.commanders.forEach((c) => (byName[c.id] = c));
+  const regionName = {};
+  snap.regions.forEach((r) => (regionName[r.id] = r.name));
+  const corpsName = {};
+  snap.corps.forEach((c) => (corpsName[c.id] = c.name));
   let lastTurn = null;
   [...snap.dispatches].reverse().forEach((d) => {
     if (d.turn !== lastTurn) {
@@ -289,6 +338,19 @@ function renderDispatches() {
         <div class="body"></div>`;
     }
     card.querySelector(".body").textContent = d.text;
+    if (Array.isArray(d.orders) && d.orders.length) {
+      const footer = document.createElement("div");
+      footer.className = "dispatch-orders";
+      const items = d.orders.map((o) => {
+        const who = corpsName[o.corps_id] || o.corps_id;
+        const dest = o.objective ? (regionName[o.objective] || o.objective) : "";
+        if (o.posture === "attack") return `${who}: attack ${dest}`;
+        if (o.posture === "advance") return `${who}: advance → ${dest}`;
+        return `${who}: ${o.posture}`;
+      });
+      footer.textContent = "ORDERS — " + items.join(" · ");
+      card.appendChild(footer);
+    }
     page.appendChild(card);
   });
 }
@@ -677,10 +739,53 @@ const TICKER_LINES = [
   "The commanders are composing their replies…",
 ];
 
+const PHASE_LABEL = {
+  orders: "Awaiting commander dispatches",
+  resolving: "Resolving combat & movement",
+  staff: "Chief of Staff drafting assessment",
+  communiques: "Checking incoming signals",
+};
+
+function renderTurnProgress(prog) {
+  const phase = $("#overlay-phase");
+  const list = $("#overlay-progress");
+  if (!phase || !list) return;
+  phase.textContent = PHASE_LABEL[prog.phase] || "Processing turn";
+  list.textContent = "";
+  for (const c of prog.commanders || []) {
+    const li = document.createElement("li");
+    li.className = c.done ? "done" : "";
+    const mark = document.createElement("span");
+    mark.className = "prog-mark";
+    mark.textContent = c.done ? "✓" : "…";
+    const name = document.createElement("span");
+    name.textContent = `${c.name.split(" ").pop()} (${c.role})`;
+    li.append(mark, name);
+    list.appendChild(li);
+  }
+  const staff = document.createElement("li");
+  staff.className = prog.staff_done ? "done" : "";
+  const smark = document.createElement("span");
+  smark.className = "prog-mark";
+  smark.textContent = prog.staff_done ? "✓" : "…";
+  const sname = document.createElement("span");
+  sname.textContent = "Chief of Staff — Greiffenberg";
+  staff.append(smark, sname);
+  list.appendChild(staff);
+}
+
 async function endTurn() {
   const btn = $("#btn-endturn");
   btn.disabled = true;
   $("#overlay").classList.remove("hidden");
+  renderTurnProgress({
+    active: true,
+    phase: "orders",
+    commanders: (snap && snap.commanders || []).map((c) => ({
+      id: c.id, name: c.name, role: c.role, done: false,
+    })),
+    staff_done: false,
+  });
   const t0 = Date.now();
   let line = 0;
   $("#overlay-ticker").textContent = TICKER_LINES[0];
@@ -691,6 +796,12 @@ async function endTurn() {
     const s = Math.floor((Date.now() - t0) / 1000);
     $("#overlay-elapsed").textContent = `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`;
   }, 1000);
+  const poller = setInterval(async () => {
+    try {
+      const prog = await api("/api/game/progress");
+      if (prog && prog.active) renderTurnProgress(prog);
+    } catch {}
+  }, 800);
   try {
     snap = await api("/api/game/end-turn", { method: "POST" });
     renderAll();
@@ -700,6 +811,7 @@ async function endTurn() {
   } catch (e) {
     toast(e.message);
   } finally {
+    clearInterval(poller);
     clearInterval(ticker);
     clearInterval(clock);
     $("#overlay").classList.add("hidden");
@@ -747,7 +859,11 @@ function renderObjectives() {
     const row = document.createElement("div");
     const left = Number(o.turns_left);
     const pending = o.status === "pending";
-    row.className = "obj-row" + (pending ? " pending" : "") + (left <= 1 ? " urgent" : "");
+    const met = o.status === "met";
+    row.className =
+      "obj-row" +
+      (pending ? " pending" : met ? " met" : "") +
+      (!met && !pending && left <= 1 ? " urgent" : "");
     const title = document.createElement("span");
     title.className = "obj-title";
     title.textContent = o.title;
@@ -755,6 +871,10 @@ function renderObjectives() {
     clock.className = "obj-clock";
     clock.textContent = pending
       ? "DECISION REQUIRED"
+      : met
+      ? (left > 0
+          ? `HOLD THROUGH WK ${o.deadline_turn} · ${left} left`
+          : `HOLD THROUGH WK ${o.deadline_turn}`)
       : `by wk ${o.deadline_turn} · ${left} left`;
     row.append(title, clock);
     if (pending) {
@@ -900,6 +1020,13 @@ $("#btn-diversion-later").addEventListener("click", () => {
 });
 
 $("#btn-endturn").addEventListener("click", endTurn);
+$("#btn-arrows").addEventListener("click", (ev) => {
+  showArrows = !showArrows;
+  const btn = ev.currentTarget;
+  btn.classList.toggle("active", showArrows);
+  btn.textContent = showArrows ? "ARROWS: ON" : "ARROWS: OFF";
+  if (snap) renderMap();
+});
 $("#btn-verdict-new").addEventListener("click", async () => {
   try {
     snap = await api("/api/game/new", { method: "POST" });

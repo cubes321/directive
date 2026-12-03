@@ -232,3 +232,67 @@ async def test_a_soviet_decrypt_never_reaches_the_player(api):
     )
     snap = (await api.get("/api/game")).json()
     assert not any(d["commander"] == "intel" for d in snap["dispatches"])
+
+
+async def test_provisional_met_objectives_stay_visible_until_deadline(api):
+    await api.post("/api/game/new")
+    campaign = get_session().require_campaign()
+    minsk = next(o for o in campaign.state.objectives if o["id"] == "take_minsk")
+    minsk["status"] = "met"
+    campaign.state.turn = minsk["deadline_turn"]
+    snap_during = (await api.get("/api/game")).json()
+    assert any(o["id"] == "take_minsk" and o["status"] == "met" for o in snap_during["objectives"])
+
+    campaign.state.turn = minsk["deadline_turn"] + 1
+    snap_after = (await api.get("/api/game")).json()
+    assert not any(o["id"] == "take_minsk" for o in snap_after["objectives"])
+
+
+async def test_dispatches_include_own_orders_and_fog_safe_arrows(api):
+    await api.post("/api/game/new")
+    snap = (await api.post("/api/game/end-turn")).json()
+    guderian_dispatch = next(d for d in snap["dispatches"] if d["commander"] == "guderian")
+    assert guderian_dispatch["orders"]
+    assert all("corps_id" in o and "posture" in o for o in guderian_dispatch["orders"])
+
+    # last_arrows must exist and must never leak Soviet uncontested advances
+    arrows = snap["last_arrows"]
+    assert arrows
+    own_regions = {r["id"] for r in snap["regions"] if r["control"] == "axis"}
+    for arrow in arrows:
+        if arrow["kind"] == "advance":
+            assert arrow["to"] in own_regions or arrow["from"] in own_regions
+
+
+async def test_progress_endpoint_tracks_only_player_commanders(api, monkeypatch):
+    from commanders.campaign import Campaign, TurnResult
+    from engine.turn import TurnReport
+
+    await api.post("/api/game/new")
+    idle = (await api.get("/api/game/progress")).json()
+    assert idle == {"active": False}
+
+    in_flight = {}
+
+    async def fake_play_turn(self, player_directives, *, on_progress=None):
+        on_progress("orders", None)
+        on_progress("commander_done", "guderian")
+        on_progress("commander_done", "zhukov")  # enemy must never appear
+        on_progress("staff", None)
+        in_flight["snap"] = (await api.get("/api/game/progress")).json()
+        return TurnResult(report=TurnReport(turn=1), dispatches=[])
+
+    monkeypatch.setattr(Campaign, "play_turn", fake_play_turn)
+    r = await api.post("/api/game/end-turn")
+    assert r.status_code == 200
+
+    prog = in_flight["snap"]
+    assert prog["active"] is True
+    assert prog["phase"] == "staff"
+    ids = {c["id"] for c in prog["commanders"]}
+    assert "guderian" in ids
+    assert "zhukov" not in ids
+    assert next(c for c in prog["commanders"] if c["id"] == "guderian")["done"] is True
+
+    after = (await api.get("/api/game/progress")).json()
+    assert after == {"active": False}

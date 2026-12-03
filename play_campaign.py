@@ -14,9 +14,19 @@ from pathlib import Path
 from commanders.campaign import Campaign
 from commanders.config import load_config
 from commanders.llm import LMStudioClient
+from commanders.runlog import new_run_dir
 
 ROOT = Path(__file__).parent
 SAVE = ROOT / "server" / "saves" / "campaign.json"
+
+
+def create_run_dirs(logs_root: Path) -> tuple[Path, Path, Path]:
+    run_dir = new_run_dir(logs_root)
+    campaign_dir = run_dir / "campaign"
+    turns_dir = run_dir / "turns"
+    campaign_dir.mkdir(parents=True, exist_ok=True)
+    turns_dir.mkdir(parents=True, exist_ok=True)
+    return run_dir, campaign_dir, turns_dir
 
 BOCK_DIRECTIVES = {
     "guderian": (
@@ -56,17 +66,21 @@ async def main() -> None:
     parser.add_argument("--turns", type=int, default=3)
     parser.add_argument("--model", default=None, help="override config.toml model")
     parser.add_argument("--resume", action="store_true")
+    parser.add_argument("--save", type=Path, default=SAVE, help="save file path")
+    parser.add_argument("--no-save", action="store_true", help="do not write a save file")
     args = parser.parse_args()
 
     config = load_config()
     if args.model:
         config = replace(config, model=args.model)
-    client = LMStudioClient.from_config(config, log_dir=ROOT / "logs" / "campaign")
-    if args.resume and SAVE.exists():
-        campaign = Campaign.load(SAVE, client=client)
+    run_dir, campaign_log_dir, turn_log_dir = create_run_dirs(ROOT / "logs")
+    print(f"Run log: {run_dir}")
+    client = LMStudioClient.from_config(config, log_dir=campaign_log_dir)
+    if args.resume and args.save.exists():
+        campaign = Campaign.load(args.save, client=client, turn_log_dir=turn_log_dir)
         print(f"Resumed campaign at turn {campaign.state.turn}.")
     else:
-        campaign = Campaign.new(ROOT / "data", client=client)
+        campaign = Campaign.new(ROOT / "data", client=client, turn_log_dir=turn_log_dir)
 
     for _ in range(args.turns):
         turn_no = campaign.state.turn
@@ -83,8 +97,9 @@ async def main() -> None:
                     f"{','.join(c['defenders'])} odds {c['odds']} -> {c['outcome']}"
                     + (" (ENCIRCLED)" if c["encircled"] else "")
                 )
-        campaign.save(SAVE)
-        print(f"\n[saved to {SAVE}]")
+        if not args.no_save:
+            campaign.save(args.save)
+            print(f"\n[saved to {args.save}]")
 
     print("\nFront line snapshot:")
     axis = sorted({c.location for c in campaign.state.living_corps() if c.side == "axis"})

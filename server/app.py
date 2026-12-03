@@ -40,6 +40,7 @@ class Session:
         self.model: str | None = None  # explicit override; None = config.toml
         self.last_report: TurnReport | None = None
         self.last_communiques: list = []
+        self.turn_progress: dict | None = None
         self.logs_root = ROOT / "logs"
         self.run_dir: Path | None = None  # this session's per-run log directory
 
@@ -56,12 +57,14 @@ class Session:
         self.run_dir.mkdir(parents=True, exist_ok=True)
         self.last_report = None
         self.last_communiques = []
+        self.turn_progress = None
 
     def reset(self, save_path: Path | None = None, use_llm: bool = True,
               model: str | None = None, logs_root: Path | None = None) -> None:
         self.campaign = None
         self.last_report = None
         self.last_communiques = []
+        self.turn_progress = None
         self.use_llm = use_llm
         self.model = model
         if save_path is not None:
@@ -120,6 +123,55 @@ def _report_dict(report: TurnReport | None) -> dict | None:
     if report is None:
         return None
     return {"turn": report.turn, "movements": report.movements, "combats": report.combats}
+
+
+def _last_arrows(state, report: TurnReport | None, player_side: str) -> list[dict]:
+    """Fog-safe movement and assault vectors from last turn's report."""
+    if report is None:
+        return []
+    arrows: dict[tuple[str, str, str], dict] = {}
+
+    def _bump(src: str, dst: str, kind: str, outcome: str | None = None) -> None:
+        key = (src, dst, kind)
+        entry = arrows.get(key)
+        if entry is None:
+            arrows[key] = {
+                "from": src,
+                "to": dst,
+                "kind": kind,
+                "count": 1,
+                "outcome": outcome,
+            }
+        else:
+            entry["count"] += 1
+
+    for m in report.movements:
+        if m.get("bounced") or m.get("arrived") or m.get("held_as_garrison") or m.get("delayed"):
+            continue
+        src, dst = m.get("from"), m.get("to")
+        if not src or not dst or src == dst:
+            continue
+        corps = state.corps.get(m["corps"])
+        if corps is None or corps.side != player_side:
+            continue
+        _bump(src, dst, "advance")
+
+    for c in report.combats:
+        attackers = c.get("attackers") or []
+        if not attackers:
+            continue
+        origins = c.get("attacker_origins") or {}
+        first = state.corps.get(attackers[0])
+        if first is None:
+            continue
+        kind = "attack" if first.side == player_side else "enemy_attack"
+        outcome = c.get("outcome")
+        for cid in attackers:
+            src = origins.get(cid)
+            if src and src != c["region"]:
+                _bump(src, c["region"], kind, outcome=outcome)
+
+    return [arrows[k] for k in sorted(arrows, key=lambda k: (k[2], k[0], k[1]))]
 
 
 def snapshot(session: Session) -> dict:
@@ -191,11 +243,13 @@ def snapshot(session: Session) -> dict:
             )
         )
 
-    # OKH objectives the player can currently see (issued, not yet closed)
+    # OKH objectives the player can currently see (issued, not yet closed;
+    # provisional `met` objectives remain visible until their deadline passes)
     visible_objectives = [
         {**o, "turns_left": o["deadline_turn"] - state.turn}
         for o in state.objectives
         if o["status"] in ("active", "pending", "accepted")
+        or (o["status"] == "met" and state.turn <= o["deadline_turn"])
     ]
 
     vp = {"axis": 0, "soviet": 0}
@@ -230,6 +284,7 @@ def snapshot(session: Session) -> dict:
             if cid in own_commander_ids
         },
         "last_report": _report_dict(session.last_report),
+        "last_arrows": _last_arrows(state, session.last_report, side),
         "communiques": session.last_communiques,
         "objectives": visible_objectives,
         "victory": campaign.current_verdict(),
@@ -259,16 +314,54 @@ async def set_directives(directives: dict[str, str]):
     return {"ok": True}
 
 
+@app.get("/api/game/progress")
+async def turn_progress():
+    session = get_session()
+    return session.turn_progress or {"active": False}
+
+
 @app.post("/api/game/end-turn")
 async def end_turn():
     session = get_session()
     campaign = session.require_campaign()
     if campaign.current_verdict() is not None:
         raise HTTPException(409, "the campaign is over")
+    own_ids = campaign.active_commanders(campaign.player_side)
+    session.turn_progress = {
+        "active": True,
+        "phase": "orders",
+        "commanders": [
+            {
+                "id": cid,
+                "name": campaign.dossiers[cid].name,
+                "role": campaign.dossiers[cid].role,
+                "done": False,
+            }
+            for cid in own_ids
+        ],
+        "staff_done": False,
+    }
+
+    def on_progress(event: str, detail: str | None) -> None:
+        prog = session.turn_progress
+        if prog is None:
+            return
+        if event == "commander_done" and detail:
+            for entry in prog["commanders"]:
+                if entry["id"] == detail:
+                    entry["done"] = True
+                    break
+        elif event in ("orders", "resolving", "staff", "communiques"):
+            prog["phase"] = event
+            if event == "communiques":
+                prog["staff_done"] = True
+
     try:
-        result = await campaign.play_turn({})
+        result = await campaign.play_turn({}, on_progress=on_progress)
     except LMStudioUnavailable as e:
         raise HTTPException(503, str(e)) from e
+    finally:
+        session.turn_progress = None
     session.last_report = result.report
     session.last_communiques = result.communiques
     campaign.save(session.save_path)

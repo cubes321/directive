@@ -280,3 +280,13 @@ async def test_a_backend_that_refuses_the_schema_still_gets_a_staff_report():
     assert text == "Minsk has fallen. Press on."
     assert ["response_format" in c for c in captured] == [True, False]
     assert "Reply as JSON" not in _system(captured[1])
+
+
+def test_objective_facts_spell_out_weeks_remaining():
+    campaign = Campaign.new(DATA_DIR)
+    line_wk1 = next(f for f in campaign._objective_facts(1) if "Minsk" in f)
+    assert "3 weeks left" in line_wk1
+    line_wk3 = next(f for f in campaign._objective_facts(3) if "Minsk" in f)
+    assert "1 week left" in line_wk3
+    line_wk4 = next(f for f in campaign._objective_facts(4) if "Minsk" in f)
+    assert "due this week" in line_wk4

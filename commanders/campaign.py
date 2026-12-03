@@ -16,6 +16,7 @@ from __future__ import annotations
 import json
 import logging
 import random
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -165,9 +166,18 @@ class Campaign:
         self.political_capital -= cost
         return {"accepted": False, "cost": cost}
 
-    async def play_turn(self, player_directives: dict[str, str]) -> TurnResult:
+    async def play_turn(
+        self,
+        player_directives: dict[str, str],
+        *,
+        on_progress: Callable[[str, str | None], None] | None = None,
+    ) -> TurnResult:
         if self.current_verdict() is not None:
             raise ValueError("the campaign is over")
+
+        def _notify(event: str, detail: str | None = None) -> None:
+            if on_progress is not None:
+                on_progress(event, detail)
         # Set this turn's weather BEFORE briefings so orders are planned and
         # validated on the same conditions resolution will use (resolve_turn
         # recomputes the identical value). Otherwise a transition turn (mud at
@@ -212,33 +222,45 @@ class Campaign:
                 self.state.intel[side] = hit
 
         active = self.active_commanders()
+        _notify("orders")
         if self.client is not None:
             all_orders = await gather_orders(
                 self.state, self.dossiers, self.client,
                 llm_commanders=set(active), scripted={},
+                on_commander_done=lambda cid: _notify("commander_done", cid),
             )
         else:
-            all_orders = {
-                cid: scripted_orders(
+            all_orders = {}
+            for cid in active:
+                all_orders[cid] = scripted_orders(
                     self.state, cid,
                     stance="advance" if self.dossiers[cid].side == self.player_side else "defend",
                     goal="moscow" if self.dossiers[cid].side == self.player_side else None,
                 )
-                for cid in active
-            }
+                _notify("commander_done", cid)
 
         dispatches = [
-            {"turn": self.state.turn, "commander": cid, "text": orders.dispatch}
+            {
+                "turn": self.state.turn,
+                "commander": cid,
+                "text": orders.dispatch,
+                "orders": [
+                    {"corps_id": o.corps_id, "posture": o.posture, "objective": o.objective}
+                    for o in orders.orders
+                ],
+            }
             for cid, orders in sorted(all_orders.items())
         ]
         self.state.dispatches.extend(dispatches)
 
+        _notify("resolving")
         control_before = dict(self.state.control)  # the staff reports what changed
         report = resolve_turn(self.state, all_orders)
         update_track_records(self.state, report, self.dossiers)
         update_morale(self.state, report, self.dossiers, self.player_side)
         self._write_turn_log(report)
 
+        _notify("staff")
         staff_dispatch = {
             "turn": report.turn,
             "commander": "staff",
@@ -258,6 +280,7 @@ class Campaign:
             self.state.dispatches.append(okh_dispatch)
             dispatches.append(okh_dispatch)
 
+        _notify("communiques")
         communiques = await self._communiques(report)
 
         return TurnResult(
@@ -407,13 +430,20 @@ class Campaign:
                 continue
             name = self.state.game_map.regions[obj["target"]].name
             deadline = obj["deadline_turn"]
+            left = deadline - week
+            if left > 0:
+                clock = f"deadline week {deadline}, {left} {'week' if left == 1 else 'weeks'} left"
+            elif left == 0:
+                clock = f"deadline week {deadline}, due this week"
+            else:
+                clock = f"deadline week {deadline}"
             if self.state.control.get(obj["target"]) == self.player_side:
                 standing = (f"{name} is in our hands - hold it through week {deadline}"
                             if week <= deadline else f"achieved, {name} still in our hands")
             else:
                 standing = (f"{name} not yet taken" if week <= deadline
                             else f"{name} not held, and the deadline has passed")
-            facts.append(f"OKH objective '{obj['title']}' (deadline week {deadline}): {standing}.")
+            facts.append(f"OKH objective '{obj['title']}' ({clock}): {standing}.")
         return facts
 
     async def _staff_report(self, report: TurnReport,

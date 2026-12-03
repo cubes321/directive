@@ -18,7 +18,12 @@ ORDER_SCHEMA = {
     "strict": True,
     "schema": {
         "type": "object",
+        # Generated in reasoning -> orders -> dispatch order: reconciling the
+        # directive before emitting orders curbs rationalized disobedience, and
+        # writing the dispatch last ensures prose reflects the orders actually
+        # issued.
         "properties": {
+            "reasoning": {"type": "string"},
             "orders": {
                 "type": "array",
                 "items": {
@@ -36,9 +41,8 @@ ORDER_SCHEMA = {
                 },
             },
             "dispatch": {"type": "string"},
-            "reasoning": {"type": "string"},
         },
-        "required": ["orders", "dispatch", "reasoning"],
+        "required": ["reasoning", "orders", "dispatch"],
         "additionalProperties": False,
     },
 }
@@ -162,10 +166,12 @@ RULES = """\
 HOW ORDERS WORK (one set of orders per turn; each turn is one week):
 - You command ONLY the corps listed under YOUR FORCES. Give each one an order.
 - Postures:
-  * attack  - move to an adjacent objective region and assault the enemy in it.
-  * advance - move to an objective region with no known enemy.
-  * defend  - hold the current position (objective must be null).
-  * reserve - rest in place to recover organization and supply (objective null).
+  * attack  - deliberate assault on an enemy-held objective at full combat power.
+  * advance - move in column into ground believed clear (fights at reduced power
+    if it runs into unexpected enemy resistance).
+  * defend  - prepared defense in the current position (objective must be null).
+  * reserve - stand down to recover organization and strength, but defend at
+    reduced power if attacked (objective null).
 - Objectives are region ids (the [id: ...] values in the briefing). A corps can
   only reach regions listed as in range in your staff options; deeper objectives
   belong in your dispatch as intent, not in this turn's orders.
@@ -178,12 +184,27 @@ HOW ORDERS WORK (one set of orders per turn; each turn is one week):
   railhead. Deep advances outrun supply; cut-off corps wither.
 
 RESPONSE FORMAT: respond with JSON only, matching the schema you were given:
+- "reasoning": two or three sentences reconciling your superior's directive
+  with the situation and your corps' positions before committing to orders.
 - "orders": one entry per corps of yours, each with exactly the keys
   "corps_id", "posture" and "objective".
 - "dispatch": your report to the theater commander, written fully in character.
-  Report what you intend, what you need, and what you think - as this man would.
-- "reasoning": one or two sentences of plain military logic behind the orders.
+  Report what you actually ordered, what you need, and what you think - as
+  this man would.
 """
+
+COMMAND_DOCTRINE = """\
+Execute your superior's current directive by default — including orders to hold
+or rest, which are valid missions even when an attack is available. Staff
+options are subordinate to the directive. Your character shapes how you carry
+the directive out, the risks you accept, and what you argue in your dispatch.
+Depart from an explicit instruction only when a specific, concrete fact in the
+briefing compels it and doing so fits who you are — a disciplined subordinate
+executes his orders; a headstrong one may push past a limit when the
+opportunity or crisis justifies it. If you depart, state the exact instruction
+you are overriding and the fact behind it in your reasoning, and make sure your
+dispatch accurately reflects the orders you actually issued. Accept the military
+consequences."""
 
 
 def _traits_block(dossier: Dossier) -> str:
@@ -234,10 +255,7 @@ def _current_state_block(dossier: Dossier) -> str:
     return "\n".join(lines)
 
 
-def build_persona_prompt(dossier: Dossier) -> str:
-    """The commander's identity only — no order-format rules. Use this for
-    conversational output (communiqués, signal chats); embedding the order
-    RULES there biases the model toward emitting order-JSON instead of prose."""
+def _persona_static_block(dossier: Dossier) -> str:
     theater = "Army Group Center" if dossier.side == "axis" else "the Red Army's western forces"
     return f"""\
 You are {dossier.name}, commanding {dossier.role} in {theater}, summer 1941.
@@ -246,13 +264,23 @@ WHO YOU ARE:
 {dossier.bio}
 
 YOUR CHARACTER (let these genuinely drive your decisions):
-{_traits_block(dossier)}
+{_traits_block(dossier)}"""
 
+
+def _persona_dynamic_block(dossier: Dossier) -> str:
+    return f"""\
 YOUR WAR SO FAR:
 {_track_record_block(dossier)}
 
 YOUR CURRENT STATE:
 {_current_state_block(dossier)}"""
+
+
+def build_persona_prompt(dossier: Dossier) -> str:
+    """The commander's identity only — no order-format rules. Use this for
+    conversational output (communiqués, signal chats); embedding the order
+    RULES there biases the model toward emitting order-JSON instead of prose."""
+    return f"{_persona_static_block(dossier)}\n\n{_persona_dynamic_block(dossier)}"
 
 
 def _addressee_block(dossier: Dossier, reading: str = "dispatch") -> str:
@@ -296,13 +324,15 @@ def _addressee_block(dossier: Dossier, reading: str = "dispatch") -> str:
 
 
 def build_system_prompt(dossier: Dossier) -> str:
+    # Shared/static blocks precede per-turn dynamic state so hosted backends
+    # with automatic prefix caching reuse the prefix across turns (and share
+    # RULES + COMMAND_DOCTRINE across commanders).
     return f"""\
-{build_persona_prompt(dossier)}
+{RULES}
+{COMMAND_DOCTRINE}
 
 {_addressee_block(dossier)}
 
-{RULES}
-Stay in character. A directive from your superior is context, not a script: obey
-it as this commander would - which may mean exceeding it, interpreting it
-liberally, or following it to the letter, depending on who you are. Accept the
-military consequences."""
+{_persona_static_block(dossier)}
+
+{_persona_dynamic_block(dossier)}"""

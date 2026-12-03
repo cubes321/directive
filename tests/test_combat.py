@@ -117,3 +117,39 @@ def test_combat_does_not_mutate_units():
     before = (attackers[0].strength, defenders[0].strength)
     resolve_combat(attackers, defenders, terrain="clear", rng=rng())
     assert (attackers[0].strength, defenders[0].strength) == before
+
+
+def test_attack_outperforms_advance_against_unexpected_resistance():
+    attackers = [make_corps(id="a1", kind="panzer")]
+    defenders = [make_corps(id="d1", side="soviet")]
+    deliberate = resolve_combat(
+        attackers, defenders, terrain="clear", rng=rng(), postures={"a1": "attack", "d1": "defend"}
+    )
+    march = resolve_combat(
+        attackers, defenders, terrain="clear", rng=rng(), postures={"a1": "advance", "d1": "defend"}
+    )
+    assert deliberate.odds > march.odds
+    assert abs(deliberate.odds / march.odds - 1.25) < 1e-9
+
+
+def test_defend_outperforms_reserve_and_caught_moving_when_attacked():
+    attackers = [make_corps(id="a1", kind="panzer")]
+    defenders = [make_corps(id="d1", side="soviet")]
+    dug_in = resolve_combat(
+        attackers, defenders, terrain="clear", rng=rng(), postures={"a1": "attack", "d1": "defend"}
+    )
+    moving = resolve_combat(
+        attackers, defenders, terrain="clear", rng=rng(), postures={"a1": "attack", "d1": "advance"}
+    )
+    resting = resolve_combat(
+        attackers, defenders, terrain="clear", rng=rng(), postures={"a1": "attack", "d1": "reserve"}
+    )
+    assert dug_in.odds < moving.odds < resting.odds
+
+
+def test_power_breakdown_reflects_posture_factor():
+    c = make_corps(id="d1", side="soviet")
+    b = power_breakdown(c, posture="reserve", role="defend")
+    assert b["posture"] == "reserve"
+    assert abs(b["posture_factor"] - 0.75) < 1e-9
+    assert abs(b["power"] - round(combat_power(c, posture="reserve", role="defend"), 1)) < 1e-9

@@ -158,6 +158,15 @@ def test_top_level_shape_is_identical_to_the_static_schema():
     assert dynamic["properties"]["reasoning"] == static["properties"]["reasoning"]
 
 
+def test_top_level_properties_are_ordered_reasoning_orders_dispatch():
+    # Property order is the mechanism: reasoning reconciles the directive before
+    # orders are emitted, and dispatch comes last so prose matches real orders.
+    schema = dynamic_order_schema(_state(), "guderian")
+    for s in (ORDER_SCHEMA["schema"], schema["schema"]):
+        assert list(s["properties"]) == ["reasoning", "orders", "dispatch"]
+        assert s["required"] == ["reasoning", "orders", "dispatch"]
+
+
 def test_a_commander_with_no_living_corps_is_refused():
     # An empty oneOf is a grammar that matches nothing; there is no schema to
     # build and no reason to call the model.

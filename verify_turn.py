@@ -13,9 +13,15 @@ ROOT = Path(__file__).parent
 LOG_DIR = ROOT / "logs" / "verify"
 
 
-async def main():
-    for f in LOG_DIR.glob("*.json"):
+def clean_log_dir(log_dir: Path) -> None:
+    log_dir.mkdir(parents=True, exist_ok=True)
+    for f in log_dir.glob("*.json"):
         f.unlink()
+    (log_dir / "tokens.jsonl").unlink(missing_ok=True)
+
+
+async def main():
+    clean_log_dir(LOG_DIR)
     cfg = load_config()
     print(f"model {cfg.model} | timeout {cfg.timeout_seconds}s | "
           f"max_concurrency {cfg.max_concurrency}")

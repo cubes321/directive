@@ -35,6 +35,8 @@ from engine.state import GameState
 DEFAULT_BASE_URL = "http://localhost:1234/v1"
 DEFAULT_TIMEOUT = 300.0
 DEFAULT_MAX_CONCURRENCY = 3
+JSON_OBJECT_FORMAT = {"type": "json_object"}
+SCHEMA_REJECTION_CODES = {400, 422}
 
 logger = logging.getLogger(__name__)
 
@@ -80,6 +82,7 @@ class LMStudioClient:
         # rather than in the server's queue (timeout burning) — see _chat.
         self._semaphore = asyncio.Semaphore(max_concurrency)
         self._warmed = False  # see warm_up()
+        self._schema_fallback: dict[str, str] = {}
         self.transport = transport
         self.log_dir = Path(log_dir) if log_dir else None
 
@@ -155,7 +158,14 @@ class LMStudioClient:
         ]
         # Built from the same state as the briefing, so the grammar and the
         # situation the commander is reasoning over can never disagree.
-        schema = dynamic_order_schema(state, dossier.id)
+        # If this model already rejected stricter schemas, start at its working tier.
+        degraded = self._schema_fallback.get(self._model_for(dossier.id))
+        if degraded == "json_object":
+            schema = JSON_OBJECT_FORMAT
+        elif degraded == "static":
+            schema = ORDER_SCHEMA
+        else:
+            schema = dynamic_order_schema(state, dossier.id)
         corps_list = list(state.corps.values())
         transcript: dict = {"commander": dossier.id, "turn": state.turn, "attempts": []}
 
@@ -204,7 +214,12 @@ class LMStudioClient:
         # static schema would otherwise read, in the logs, as the model getting
         # worse. (dynamic_order_schema always returns a fresh dict, so identity
         # with ORDER_SCHEMA means the degrade in _orders_chat fired.)
-        transcript["schema"] = "static-fallback" if schema is ORDER_SCHEMA else "dynamic"
+        if schema is JSON_OBJECT_FORMAT:
+            transcript["schema"] = "json-object-fallback"
+        elif schema is ORDER_SCHEMA:
+            transcript["schema"] = "static-fallback"
+        else:
+            transcript["schema"] = "dynamic"
         transcript["orders"] = result.to_dict()
         self._log(transcript, dossier.id, state.turn)
         return result
@@ -240,38 +255,55 @@ class LMStudioClient:
         schema actually used).
 
         A backend that rejects the per-turn schema outright - a cloud provider
-        that will not take oneOf/const, say - answers with a non-transient 4xx,
-        which normally stops the turn. That would brick every campaign on such a
-        backend, so degrade instead: retry the same call once with the static
-        ORDER_SCHEMA, which every OpenAI-compatible server has accepted, and
-        raise only if that fails too. Loudly, because the run's compliance
-        numbers mean something different afterwards.
+        that will not take oneOf/const, or only supports json_object - answers
+        with 400/422, which normally stops the turn. Degrade down the ladder
+        (dynamic -> static ORDER_SCHEMA -> json_object) and cache the working
+        tier per model so later turns skip failed attempts.
         """
-        payload = self._payload(messages, self._model_for(commander), schema)
-        try:
-            return await self._chat(payload, role=commander), payload, schema
-        except LMStudioUnavailable as e:
-            # status_code None means the server was never reached; no schema
-            # fixes that, and a second attempt only doubles the wait.
-            if e.status_code is None or schema is ORDER_SCHEMA:
-                raise
-            logger.warning(
-                "%s: the server rejected the per-turn order schema (HTTP %s: %s); "
-                "retrying with the static ORDER_SCHEMA. Orders this turn are "
-                "constrained only by the validator.",
-                commander,
-                e.status_code,
-                e,
-            )
-            payload = self._payload(messages, self._model_for(commander), ORDER_SCHEMA)
-            return await self._chat(payload, role=commander), payload, ORDER_SCHEMA
+        model = self._model_for(commander)
+        if schema is JSON_OBJECT_FORMAT:
+            ladder = [JSON_OBJECT_FORMAT]
+        elif schema is ORDER_SCHEMA:
+            ladder = [ORDER_SCHEMA, JSON_OBJECT_FORMAT]
+        else:
+            ladder = [schema, ORDER_SCHEMA, JSON_OBJECT_FORMAT]
+
+        for idx, current in enumerate(ladder):
+            payload = self._payload(messages, model, current)
+            try:
+                content = await self._chat(payload, role=commander)
+                if current is ORDER_SCHEMA:
+                    self._schema_fallback[model] = "static"
+                elif current is JSON_OBJECT_FORMAT:
+                    self._schema_fallback[model] = "json_object"
+                return content, payload, current
+            except LMStudioUnavailable as e:
+                if e.status_code not in SCHEMA_REJECTION_CODES or idx == len(ladder) - 1:
+                    raise
+                nxt = ladder[idx + 1]
+                nxt_name = "json_object" if nxt is JSON_OBJECT_FORMAT else "static ORDER_SCHEMA"
+                cur_name = "static ORDER_SCHEMA" if current is ORDER_SCHEMA else "per-turn order schema"
+                logger.warning(
+                    "%s: the server rejected the %s (HTTP %s: %s); retrying with %s.",
+                    commander,
+                    cur_name,
+                    e.status_code,
+                    e,
+                    nxt_name,
+                )
+        raise AssertionError("unreachable")  # pragma: no cover
 
     def _payload(self, messages: list[dict], model: str, schema: dict) -> dict:
+        response_format = (
+            dict(JSON_OBJECT_FORMAT)
+            if schema is JSON_OBJECT_FORMAT
+            else {"type": "json_schema", "json_schema": schema}
+        )
         return {
             "model": model,
             "messages": messages,
             "temperature": self.temperature,
-            "response_format": {"type": "json_schema", "json_schema": schema},
+            "response_format": response_format,
             **self.params,
         }
 
@@ -357,12 +389,25 @@ class LMStudioClient:
 
     @staticmethod
     def _extract_json(content: str) -> str:
-        """Cut thinking preambles/epilogues down to the outermost JSON object."""
+        """Return the last valid top-level JSON object, stripping any thinking
+        blocks, preambles, or aborted drafts before a self-correction."""
         content = re.sub(r"<think>.*?</think>", "", content, flags=re.DOTALL)
-        start, end = content.find("{"), content.rfind("}")
-        if start != -1 and end > start:
-            return content[start : end + 1]
-        return content
+        decoder = json.JSONDecoder()
+        last_slice: str | None = None
+        pos = 0
+        while True:
+            idx = content.find("{", pos)
+            if idx == -1:
+                break
+            try:
+                obj, end = decoder.raw_decode(content, idx)
+            except json.JSONDecodeError:
+                pos = idx + 1
+                continue
+            if isinstance(obj, dict):
+                last_slice = content[idx:end]
+            pos = end
+        return last_slice if last_slice is not None else content
 
     @classmethod
     def _parse(cls, content: str, commander: str) -> tuple[CommanderOrders | None, list[str]]:

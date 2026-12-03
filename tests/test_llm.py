@@ -6,7 +6,7 @@ import httpx
 import pytest
 
 from commanders.dossier import load_dossiers
-from commanders.llm import LMStudioClient, LMStudioUnavailable
+from commanders.llm import JSON_OBJECT_FORMAT, LMStudioClient, LMStudioUnavailable
 from commanders.prompts import ORDER_SCHEMA, dynamic_order_schema
 from engine.scenario import load_scenario
 
@@ -408,19 +408,102 @@ async def test_a_normal_run_records_that_the_dynamic_schema_was_used(tmp_path):
     assert logged["schema"] == "dynamic"
 
 
-async def test_a_backend_that_rejects_both_schemas_still_raises():
+async def test_a_backend_that_rejects_all_schemas_still_raises():
     state, dossier = setup_state()
     calls = []
 
     def responder(request):
         calls.append(json.loads(request.content))
-        return httpx.Response(400, json={"error": {"message": "json_schema unsupported"}})
+        return httpx.Response(400, json={"error": {"message": "response_format unsupported"}})
 
     client = make_client(responder)
     with pytest.raises(LMStudioUnavailable) as excinfo:
         await client.request_orders(state, dossier)
     assert "400" in str(excinfo.value)
-    assert len(calls) == 2  # the dynamic request, then one static retry - no more
+    assert len(calls) == 3  # dynamic -> static -> json_object, then fail
+    assert _is_dynamic(calls[0])
+    assert _sent_schema(calls[1]) == ORDER_SCHEMA
+    assert calls[2]["response_format"] == JSON_OBJECT_FORMAT
+
+
+async def test_a_backend_that_rejects_json_schema_falls_back_to_json_object(caplog, tmp_path):
+    # Hosted endpoints that only support {"type": "json_object"} reject
+    # json_schema with 400/422; fall through to json_object and record it.
+    state, dossier = setup_state()
+    calls = []
+
+    def responder(request):
+        call = json.loads(request.content)
+        calls.append(call)
+        if call["response_format"]["type"] == "json_schema":
+            return httpx.Response(400, json={"error": {"message": "json_schema unsupported"}})
+        return chat_response(valid_payload())
+
+    client = make_client(responder, log_dir=tmp_path)
+    with caplog.at_level(logging.WARNING):
+        orders = await client.request_orders(state, dossier)
+    assert len(calls) == 3
+    assert calls[2]["response_format"] == JSON_OBJECT_FORMAT
+    assert orders.orders[0].objective == "baranovichi"
+    assert "json_object" in " ".join(r.getMessage() for r in caplog.records)
+    logged = json.loads(next(iter(tmp_path.glob("turn*.json"))).read_text(encoding="utf-8"))
+    assert logged["schema"] == "json-object-fallback"
+
+
+async def test_schema_fallback_is_remembered_across_turns_for_that_model():
+    state, dossier = setup_state()
+    calls = []
+
+    def responder(request):
+        call = json.loads(request.content)
+        calls.append(call)
+        if call["response_format"]["type"] == "json_schema":
+            return httpx.Response(400, json={"error": {"message": "json_schema unsupported"}})
+        return chat_response(valid_payload())
+
+    client = make_client(responder)
+    await client.request_orders(state, dossier)
+    await client.request_orders(state, dossier)
+    assert len(calls) == 4  # 3 to discover json_object on turn 1, then 1 directly on turn 2
+    assert calls[3]["response_format"] == JSON_OBJECT_FORMAT
+
+
+async def test_auth_or_model_4xx_does_not_retry_other_schemas():
+    # A 401/404 is an auth or model config error, never a schema rejection; fail
+    # on the very first call instead of burning through the schema ladder.
+    state, dossier = setup_state()
+    calls = []
+
+    def responder(request):
+        calls.append(json.loads(request.content))
+        return httpx.Response(401, json={"error": {"message": "invalid api key"}})
+
+    client = make_client(responder)
+    with pytest.raises(LMStudioUnavailable):
+        await client.request_orders(state, dossier)
+    assert len(calls) == 1
+
+
+async def test_repair_round_trip_reuses_json_object_when_degraded():
+    state, dossier = setup_state()
+    calls = []
+
+    def responder(request):
+        call = json.loads(request.content)
+        calls.append(call)
+        if call["response_format"]["type"] == "json_schema":
+            return httpx.Response(422, json={"error": {"message": "json_schema unsupported"}})
+        if len(calls) == 3:
+            bad = valid_payload()
+            bad["orders"][0]["objective"] = "moscow"
+            return chat_response(bad)
+        return chat_response(valid_payload())
+
+    client = make_client(responder)
+    orders = await client.request_orders(state, dossier)
+    assert orders.orders[0].objective == "baranovichi"
+    assert len(calls) == 4
+    assert calls[3]["response_format"] == JSON_OBJECT_FORMAT
 
 
 async def test_a_transient_4xx_does_not_trigger_the_schema_fallback():
@@ -530,3 +613,35 @@ async def test_a_structured_request_carries_its_schema_and_the_params():
     assert seen[0]["response_format"] == {"type": "json_schema", "json_schema": schema}
     assert seen[0]["reasoning_effort"] == "none"
     assert seen[0]["model"] == "big"
+
+
+async def test_self_correction_after_draft_json_uses_last_valid_object():
+    # Observed on deepseek-flash (Strauss turn 2): the model caught a typo,
+    # wrote a correction line, and emitted a complete valid JSON object last.
+    state, dossier = setup_state()
+    draft = valid_payload()
+    draft["orders"][0]["corps_id"] = "wrong_corps"
+    corrected = valid_payload()
+    content = (
+        json.dumps(draft)
+        + "\n\nWait—I must correct that corps id. Let me reissue properly.\n\n"
+        + json.dumps(corrected)
+    )
+    calls = []
+
+    def responder(request):
+        calls.append(request)
+        return httpx.Response(200, json={"choices": [{"message": {"content": content}}]})
+
+    orders = await make_client(responder).request_orders(state, dossier)
+    assert len(calls) == 1
+    assert orders.orders[0].corps_id == "xxiv_pz"
+
+
+def test_extract_json_handles_broken_draft_and_stray_braces():
+    good = json.dumps(valid_payload())
+    broken_then_good = '{"reasoning": "oops", "orders": [{"corps_id": \n\n' + good
+    assert json.loads(LMStudioClient._extract_json(broken_then_good)) == valid_payload()
+
+    stray_braces = "Note {see map} here:\n" + good + "\nClosing } note."
+    assert json.loads(LMStudioClient._extract_json(stray_braces)) == valid_payload()

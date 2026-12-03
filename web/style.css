@@ -216,6 +216,20 @@ main { flex: 1; display: flex; min-height: 0; }
 .sw.supplied { background: #5b9bd5; height: 3px; }
 .sw.hw { background: #6e5526; height: 3px; }
 .sw.star { background: var(--gold); clip-path: polygon(50% 0, 61% 35%, 98% 35%, 68% 57%, 79% 91%, 50% 70%, 21% 91%, 32% 57%, 2% 35%, 39% 35%); width: 12px; height: 12px; }
+.sw.arrow-adv { border-top: 2px dashed var(--own); height: 0; vertical-align: 3px; }
+.sw.arrow-atk { background: var(--own-deep); height: 2.5px; vertical-align: 3px; }
+.legend-toggle {
+  margin-left: auto; font-family: var(--font-ui); font-size: 10px; letter-spacing: 1.5px;
+  background: none; border: 1px solid #4a4434; color: #8d8264;
+  padding: 1px 8px; cursor: pointer;
+}
+.legend-toggle.active { color: var(--bone); border-color: var(--own); }
+.map-arrows { pointer-events: none; }
+.map-arrow { fill: none; stroke-linecap: round; opacity: .78; }
+.map-arrow.advance { stroke: var(--own); stroke-dasharray: 5 4; }
+.map-arrow.attack { stroke: var(--own-deep); }
+.map-arrow.attack.repulsed { stroke: #8a4a3a; stroke-dasharray: 3 3; opacity: .7; }
+.map-arrow.enemy_attack { stroke: var(--enemy); }
 
 /* ── side panel ──────────────────────────────────── */
 #side-panel {
@@ -256,6 +270,10 @@ main { flex: 1; display: flex; min-height: 0; }
 .dispatch .from { font-family: var(--font-display); font-size: 15px; letter-spacing: 1.5px; }
 .dispatch .meta { font-family: var(--font-ui); font-size: 10.5px; letter-spacing: 1.5px; color: #7a6b49; margin-bottom: 6px; }
 .dispatch .body { font-family: var(--font-type); font-size: 12.5px; line-height: 1.5; white-space: pre-wrap; }
+.dispatch-orders {
+  margin-top: 8px; padding-top: 6px; border-top: 1px dotted #b3a784;
+  font-family: var(--font-ui); font-size: 11px; letter-spacing: .6px; color: var(--ink-faint);
+}
 .dispatch .geheim {
   position: absolute; top: 8px; right: 10px;
   font-family: var(--font-display); font-size: 11px; letter-spacing: 2px;
@@ -353,6 +371,7 @@ main { flex: 1; display: flex; min-height: 0; }
 .obj-row.urgent { border-left-color: var(--enemy); }
 .obj-row.pending { border-left-color: var(--hl); cursor: pointer; }
 .obj-row.pending:hover { background: #342d1c; }
+.obj-row.met { border-left-color: #6a9a5b; }
 .obj-title { font-size: 12.5px; color: var(--bone); }
 .obj-clock {
   font-family: var(--font-display); font-size: 12px; letter-spacing: 1px;
@@ -360,6 +379,7 @@ main { flex: 1; display: flex; min-height: 0; }
 }
 .obj-row.urgent .obj-clock { color: #d98a6a; }
 .obj-row.pending .obj-clock { color: var(--hl); }
+.obj-row.met .obj-clock { color: #9fc48f; }
 .obj-stakes {
   font-family: var(--font-ui); font-size: 12px; color: #6b5d40;
   margin-top: 10px; line-height: 1.5;
@@ -477,6 +497,17 @@ main { flex: 1; display: flex; min-height: 0; }
 }
 .overlay-title { font-family: var(--font-display); font-size: 30px; letter-spacing: 6px; color: var(--bone); }
 .overlay-sub { font-family: var(--font-ui); font-size: 13px; letter-spacing: 2px; color: #8d8264; margin-top: 6px; }
+.overlay-phase {
+  font-family: var(--font-ui); font-size: 12px; letter-spacing: 2px;
+  text-transform: uppercase; color: var(--bone); margin-top: 16px;
+}
+.overlay-progress {
+  list-style: none; text-align: left; margin: 10px auto 0; max-width: 340px;
+  font-family: var(--font-type); font-size: 12px; color: #8d8264;
+}
+.overlay-progress li { display: flex; gap: 8px; padding: 2px 0; }
+.overlay-progress li.done { color: #b5d4a6; }
+.overlay-progress .prog-mark { width: 14px; text-align: center; font-weight: 700; }
 .teletype {
   font-family: var(--font-type); font-size: 13px; color: var(--hl);
   margin-top: 18px; min-height: 38px; max-width: 460px; white-space: pre-wrap;

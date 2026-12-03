@@ -14,6 +14,23 @@ from engine.weather import combat_factor
 
 KIND_MULTIPLIER = {"panzer": 1.5, "motorized": 1.2, "infantry": 1.0}
 TERRAIN_DEFENSE = {"urban": 1.5, "forest": 1.3, "marsh": 1.4, "river_line": 1.4, "clear": 1.0}
+# Posture combat multipliers (baseline 1.0 = deliberate attack vs prepared
+# defense, preserving the calibrated difficulty curve):
+# - attack: deliberate assault (1.0x)
+# - advance: march column hitting unexpected resistance (0.80x)
+# - defend: prepared defense (1.0x)
+# - reserve: stood down to rest/refit, vulnerable if attacked (0.75x)
+# - caught moving (attack/advance when attacked in place): hasty defense (0.90x)
+ATTACK_POSTURE_FACTOR = {
+    "attack": 1.0,
+    "advance": 0.80,
+}
+DEFEND_POSTURE_FACTOR = {
+    "defend": 1.0,
+    "reserve": 0.75,
+    "attack": 0.90,
+    "advance": 0.90,
+}
 RETREAT_THRESHOLD = 1.3
 BASE_LOSS = 8
 # Even a walkover costs the attacker something. Without this, lopsided odds put
@@ -48,6 +65,13 @@ def _experience_factor(corps: Corps) -> float:
     return 0.75 + corps.experience / 200
 
 
+def _posture_factor(posture: str | None, role: str = "attack") -> float:
+    if posture is None:
+        return 1.0
+    table = ATTACK_POSTURE_FACTOR if role == "attack" else DEFEND_POSTURE_FACTOR
+    return table.get(posture, 1.0)
+
+
 @dataclass(frozen=True)
 class CombatResult:
     odds: float  # attacker power / defender power, before random swing
@@ -58,17 +82,18 @@ class CombatResult:
     defender_retreats: bool
 
 
-def combat_power(corps: Corps) -> float:
+def combat_power(corps: Corps, *, posture: str | None = None, role: str = "attack") -> float:
     return (
         corps.strength
         * _org_factor(corps)
         * _kind_multiplier(corps)
         * _supply_factor(corps)
         * _experience_factor(corps)
+        * _posture_factor(posture, role)
     )
 
 
-def power_breakdown(corps: Corps) -> dict:
+def power_breakdown(corps: Corps, *, posture: str | None = None, role: str = "attack") -> dict:
     """Every factor that went into ``combat_power`` for one corps, for battle
     telemetry: makes it explicit why a starved or worn corps hit as hard (or as
     softly) as it did. Kept in lockstep with ``combat_power`` above."""
@@ -80,11 +105,13 @@ def power_breakdown(corps: Corps) -> dict:
         "strength": corps.strength,
         "organization": corps.organization,
         "supply": corps.supply,
+        "posture": posture,
         "kind_multiplier": round(_kind_multiplier(corps), 3),
         "supply_factor": round(_supply_factor(corps), 3),
         "org_factor": round(_org_factor(corps), 3),
         "experience_factor": round(_experience_factor(corps), 3),
-        "power": round(combat_power(corps), 1),
+        "posture_factor": round(_posture_factor(posture, role), 3),
+        "power": round(combat_power(corps, posture=posture, role=role), 1),
     }
 
 
@@ -94,10 +121,15 @@ def resolve_combat(
     terrain: str,
     rng: random.Random,
     weather: str = "clear",
+    postures: dict[str, str] | None = None,
 ) -> CombatResult:
-    attack = sum(combat_power(c) for c in attackers) * combat_factor(weather, attackers[0].side)
+    postures = postures or {}
+    attack = (
+        sum(combat_power(c, posture=postures.get(c.id), role="attack") for c in attackers)
+        * combat_factor(weather, attackers[0].side)
+    )
     defense = (
-        sum(combat_power(c) for c in defenders)
+        sum(combat_power(c, posture=postures.get(c.id), role="defend") for c in defenders)
         * TERRAIN_DEFENSE.get(terrain, 1.0)
         * combat_factor(weather, defenders[0].side)
     )

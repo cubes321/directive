@@ -211,11 +211,15 @@ def resolve_turn(state: GameState, all_orders: dict[str, CommanderOrders]) -> Tu
         if living_enemies_in(dest, corps.side):
             continue  # that's a combat, handled below
         if friendly_count(dest, corps.side) >= STACKING_LIMIT:
-            report.movements.append({"corps": corps_id, "to": dest, "bounced": True})
+            report.movements.append(
+                {"corps": corps_id, "from": locations_before_turn[corps_id], "to": dest, "bounced": True}
+            )
         else:
             corps.location = dest
             state.control[dest] = corps.side
-            report.movements.append({"corps": corps_id, "to": dest, "contested": False})
+            report.movements.append(
+                {"corps": corps_id, "from": locations_before_turn[corps_id], "to": dest, "contested": False}
+            )
         del destinations[corps_id]
 
     # 2. Combats, grouped by target region
@@ -235,12 +239,16 @@ def resolve_turn(state: GameState, all_orders: dict[str, CommanderOrders]) -> Tu
             continue
         terrain = state.game_map.regions[region].terrain
         result = resolve_combat(
-            attackers, defenders, terrain=terrain, rng=rng, weather=state.weather
+            attackers, defenders, terrain=terrain, rng=rng, weather=state.weather, postures=postures
         )
         # Snapshot the fighters' power breakdown BEFORE losses are applied - this
         # is the only point the combat-time stats survive (telemetry).
-        attacker_details = [power_breakdown(c) for c in attackers]
-        defender_details = [power_breakdown(c) for c in defenders]
+        attacker_details = [
+            power_breakdown(c, posture=postures.get(c.id), role="attack") for c in attackers
+        ]
+        defender_details = [
+            power_breakdown(c, posture=postures.get(c.id), role="defend") for c in defenders
+        ]
         fought.update(c.id for c in attackers + defenders)
 
         applied_attacker_losses, _ = _distribute_losses(
@@ -301,6 +309,11 @@ def resolve_turn(state: GameState, all_orders: dict[str, CommanderOrders]) -> Tu
                 "region": region,
                 "terrain": terrain,
                 "attackers": attacker_ids,
+                "attacker_origins": {
+                    cid: locations_before_turn[cid]
+                    for cid in attacker_ids
+                    if cid in locations_before_turn
+                },
                 "defenders": [c.id for c in defenders],
                 "odds": round(result.odds, 2),
                 "attacker_losses": applied_attacker_losses,

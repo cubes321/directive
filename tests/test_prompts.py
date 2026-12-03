@@ -161,3 +161,30 @@ def test_the_response_format_spells_the_order_keys():
     prompt = build_system_prompt(load_dossiers(DATA_DIR)["guderian"])
     for key in ('"corps_id"', '"posture"', '"objective"'):
         assert key in prompt
+
+
+def test_system_prompt_keeps_static_prefix_ahead_of_dynamic_state():
+    # Prefix caching: mutating per-turn state must not alter anything ahead of
+    # YOUR WAR SO FAR, and different commanders share the opening RULES prefix.
+    dossiers = load_dossiers(DATA_DIR)
+    guderian = dossiers["guderian"]
+    before = build_system_prompt(guderian)
+    guderian.add_record(turn=3, summary="Took Smolensk.")
+    guderian.dynamic["confidence"] = 9
+    guderian.dynamic["fatigue"] = 7
+    after = build_system_prompt(guderian)
+
+    marker = "YOUR WAR SO FAR:"
+    assert before.split(marker, 1)[0] == after.split(marker, 1)[0]
+    assert before.split(marker, 1)[1] != after.split(marker, 1)[1]
+
+    kluge = dossiers["kluge"]
+    assert before.split("WHO IS READING YOUR DISPATCH:", 1)[0] == build_system_prompt(kluge).split(
+        "WHO IS READING YOUR DISPATCH:", 1
+    )[0]
+
+
+def test_system_prompt_establishes_obedience_as_default():
+    prompt = build_system_prompt(load_dossiers(DATA_DIR)["kluge"]).lower()
+    assert "by default" in prompt
+    assert "valid missions" in prompt

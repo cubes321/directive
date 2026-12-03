@@ -84,3 +84,22 @@ async def test_orders_are_not_gathered_from_a_cold_model():
     await gather_orders(state, dossiers, client, {"guderian"}, {})
     assert seen[0].get("max_tokens") == 1, "first request should be the warm-up"
     assert len(seen) == 2
+
+
+async def test_gather_orders_notifies_completion_per_llm_commander():
+    state = load_scenario(DATA_DIR)
+    dossiers = load_dossiers(DATA_DIR)
+
+    def responder(request):
+        body = json.loads(request.content)
+        is_guderian = "commanding 2nd Panzer Group" in body["messages"][0]["content"]
+        payload = guderian_payload() if is_guderian else hoth_payload()
+        return httpx.Response(200, json={"choices": [{"message": {"content": json.dumps(payload)}}]})
+
+    client = LMStudioClient(model="test", transport=httpx.MockTransport(responder))
+    completed = []
+    await gather_orders(
+        state, dossiers, client, {"guderian", "hoth"}, {},
+        on_commander_done=completed.append,
+    )
+    assert set(completed) == {"guderian", "hoth"}

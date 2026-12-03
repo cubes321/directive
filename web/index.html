@@ -7,7 +7,7 @@
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Staatliches&family=Special+Elite&family=Archivo+Narrow:wght@400;500;700&display=swap" rel="stylesheet">
-<link rel="stylesheet" href="style.css?v=3">
+<link rel="stylesheet" href="style.css?v=4">
 </head>
 <body>
 <div id="grain"></div>
@@ -61,6 +61,9 @@
       <span><i class="sw beyond"></i> beyond supply</span>
       <span><i class="sw hw"></i> highway</span>
       <span><i class="sw star"></i> objective</span>
+      <span><i class="sw arrow-adv"></i> advance</span>
+      <span><i class="sw arrow-atk"></i> assault</span>
+      <button id="btn-arrows" class="legend-toggle active" title="Toggle last week's movement and attack arrows">ARROWS: ON</button>
     </div>
   </section>
 
@@ -85,6 +88,8 @@
   <div class="overlay-card">
     <div class="overlay-title">ORDERS TRANSMITTED</div>
     <div class="overlay-sub">The commanders are drafting their responses…</div>
+    <div id="overlay-phase" class="overlay-phase"></div>
+    <ul id="overlay-progress" class="overlay-progress"></ul>
     <div class="teletype" id="overlay-ticker">▌</div>
     <div class="overlay-elapsed" id="overlay-elapsed">0:00</div>
   </div>
@@ -126,6 +131,6 @@
   </div>
 </div>
 
-<script src="app.js?v=3"></script>
+<script src="app.js?v=4"></script>
 </body>
 </html>

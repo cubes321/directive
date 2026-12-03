@@ -535,3 +535,50 @@ def test_panzers_enter_an_empty_region_before_infantry():
     inside = sorted(c.id for c in s.corps_at("center") if c.side == "axis")
     assert inside == ["ia", "pz1", "pz2"]
     assert s.corps["ib"].location == "west"
+
+
+def test_turn_report_records_movement_and_attacker_origins():
+    data = state_data()
+    data["control"]["center"] = "axis"
+    # ax1 moves uncontested into center; ax2 attacks sv1 in east after moving?
+    # Keep sv1 in east and move ax2 to east? Let's place sv1 in center for one test
+    # and test both uncontested advance and combat attacker_origins.
+    data["control"]["center"] = "axis"
+    data["corps"][2]["location"] = "east"  # sv1 at east
+    # connect west -> east? No, state_data is west - center - east.
+    # Start ax2 at center attacking east, ax1 at west advancing to center.
+    data["corps"][1]["location"] = "center"
+    s = GameState.from_dict(data)
+    report = resolve_turn(s, orders(
+        CorpsOrder("ax1", "advance", "center"),
+        CorpsOrder("ax2", "attack", "east"),
+    ))
+    move = next(m for m in report.movements if m["corps"] == "ax1")
+    assert move["from"] == "west"
+    assert move["to"] == "center"
+    combat = report.combats[0]
+    assert combat["attacker_origins"] == {"ax2": "center"}
+
+
+def test_resolve_turn_applies_posture_modifiers_and_records_them_in_details():
+    def _setup():
+        data = state_data()
+        data["corps"][2]["location"] = "center"
+        return GameState.from_dict(data)
+
+    r1 = resolve_turn(_setup(), {
+        **orders(CorpsOrder("ax1", "attack", "center"), commander="guderian"),
+        **orders(CorpsOrder("sv1", "defend", None), commander="pavlov"),
+    })
+
+    r2 = resolve_turn(_setup(), {
+        **orders(CorpsOrder("ax1", "advance", "center"), commander="guderian"),
+        **orders(CorpsOrder("sv1", "reserve", None), commander="pavlov"),
+    })
+
+    c1, c2 = r1.combats[0], r2.combats[0]
+    assert abs(c2["odds"] / c1["odds"] - (0.80 / 0.75)) < 0.02
+    assert c1["attacker_details"][0]["posture"] == "attack"
+    assert c1["defender_details"][0]["posture"] == "defend"
+    assert c2["attacker_details"][0]["posture"] == "advance"
+    assert c2["defender_details"][0]["posture"] == "reserve"
